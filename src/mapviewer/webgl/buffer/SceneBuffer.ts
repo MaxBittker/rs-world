@@ -56,6 +56,8 @@ export type ModelMergeGroup = {
 export class SceneBuffer {
     vertexBuf: VertexBuffer;
     indices: number[] = [];
+    // When set, collects the client's render priority of every model face added, in index order.
+    facePriorities?: number[];
 
     drawCommands: DrawCommand[] = [];
     drawCommandsAlpha: DrawCommand[] = [];
@@ -502,6 +504,7 @@ export class SceneBuffer {
             );
 
             this.indices.push(index0, index1, index2);
+            this.facePriorities?.push(priority);
         }
     }
 }

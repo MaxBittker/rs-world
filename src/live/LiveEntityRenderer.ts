@@ -8,15 +8,17 @@ import PicoGL, {
     VertexBuffer,
 } from "picogl";
 
-import { Camera } from "../mapviewer/Camera";
+import { Camera, ProjectionType } from "../mapviewer/Camera";
 import { MapManager } from "../mapviewer/MapManager";
-import { DrawRange } from "../mapviewer/webgl/DrawRange";
+import { DrawRange, newDrawRange } from "../mapviewer/webgl/DrawRange";
 import { InteractType } from "../mapviewer/webgl/InteractType";
 import { WebGLMapSquare } from "../mapviewer/webgl/WebGLMapSquare";
 import { RenderDataWorkerPool } from "../mapviewer/worker/RenderDataWorkerPool";
+import { RS_TO_RADIANS } from "../rs/MathConstants";
 import { LocTypeLoader } from "../rs/config/loctype/LocTypeLoader";
 import { SeqTypeLoader } from "../rs/config/seqtype/SeqTypeLoader";
 import { EntityAnimData, EntityModelSpec } from "./EntityModelLoader";
+import { FacePainter, PaintGeometry, PaintView } from "./FacePainter";
 import { FAR_PLAYER_APPEARANCE, FAR_PLAYER_MODEL_KEY } from "./FarPlayers";
 import { LiveEntity, LiveNpc, LivePlayer } from "./LiveEntity";
 import { LiveWorld } from "./LiveWorld";
@@ -33,8 +35,9 @@ import {
 const MAX_PENDING_BAKES = 6;
 const MAX_INSTANCES = 4096;
 // Baked frames are cheap to rebuild, GPU memory isn't. Over budget, pages not drawn for a couple
-// of seconds are evicted (least recently drawn first).
-const MAX_PAGE_BYTES = 192 * 1024 * 1024;
+// of seconds are evicted (least recently drawn first). Player and npc pages count twice: their
+// geometry is also kept in memory for sorting.
+const MAX_PAGE_BYTES = 320 * 1024 * 1024;
 const PAGE_IDLE_MS = 2000;
 const EVICT_INTERVAL_MS = 500;
 // Detail by distance from the camera, in tiles (a player is about 15px tall at 48 on a 1000px
@@ -44,6 +47,13 @@ const EVICT_INTERVAL_MS = 500;
 const DETAIL_DISTANCE = 48;
 const DETAIL_DISTANCE_LOW_MEMORY = 24;
 const POSE_DISTANCE = 96;
+// Players and npcs this near (in tiles) are drawn face by face in the client's paint order, nearest
+// first up to a budget of faces a frame. The rest use the depth buffer alone, which lets bulky
+// armour swallow amulets and the like.
+const PAINT_DISTANCE = DETAIL_DISTANCE;
+const MAX_PAINTED_FACES = 192 * 1024;
+// Bodies whose centre is farther than this outside the view (in tiles) aren't worth sorting.
+const PAINT_CULL_RADIUS = 5;
 // Far entities step through their walk or idle anim at this many client cycles per frame.
 const FAR_FRAME_CYCLES = 4;
 const FAR_PLAYER_SPEC: EntityModelSpec = {
@@ -67,10 +77,16 @@ class EntityAnimPage {
         readonly framesAlpha: DrawRange[] | undefined,
         readonly frameHeights: Int16Array,
         readonly byteSize: number,
+        // For drawing in paint order: the geometry to sort, and the vertices with the shared
+        // painted index buffer.
+        readonly geometry: PaintGeometry | undefined,
+        readonly paintedVertexArray: VertexArray | undefined,
+        readonly paintedDrawCall: DrawCall | undefined,
     ) {}
 
     delete(): void {
         this.vertexArray.delete();
+        this.paintedVertexArray?.delete();
         this.interleavedBuffer.delete();
         this.indexBuffer.delete();
     }
@@ -89,6 +105,8 @@ type RenderItem = {
     interactId: number;
     interactType: number;
     pitch: number;
+    // Distance from the camera in tiles, for players and npcs that can be painted.
+    paintDistance?: number;
 };
 
 // A roster player drawn this frame outside the streamed area, for the overlay to name.
@@ -114,6 +132,24 @@ export class LiveEntityRenderer {
     lastDrawn: WeakMap<LiveEntity, { page: EntityAnimPage; frame: number }> = new WeakMap();
     // Draw order: items grouped by page, plus where each page's run starts in the data texture.
     pageRuns: { page: EntityAnimPage; start: number; count: number }[] = [];
+    // Items drawn in the client's face order, nearest first; they lead the data texture. Each has
+    // an index range in paintedIndices.
+    painted: RenderItem[] = [];
+    private paintedRanges: DrawRange[] = [];
+    private paintedIndices: Int32Array = new Int32Array(0);
+    private paintedIndexCount: number = 0;
+    private paintedIndexBuffer?: VertexBuffer;
+    private facePainter: FacePainter = new FacePainter();
+    private paintView: PaintView = {
+        dirX: 0,
+        dirY: 0,
+        dirZ: 0,
+        eyeX: 0,
+        eyeY: 0,
+        eyeZ: 0,
+        ortho: false,
+    };
+
     data: Int32Array = new Int32Array(16 * 4);
     dataTexture?: Texture;
 
@@ -210,6 +246,7 @@ export class LiveEntityRenderer {
             this.addWorldState(this.worldState, maxLevel, renderDistance);
         }
 
+        this.paintItems(camera);
         this.buildRuns();
         this.uploadData();
         this.evictPages();
@@ -298,6 +335,7 @@ export class LiveEntityRenderer {
                 interactId: e.id,
                 interactType,
                 pitch: 0,
+                paintDistance: distance,
             });
         }
 
@@ -633,19 +671,39 @@ export class LiveEntityRenderer {
     private createPage(data: EntityAnimData): EntityAnimPage {
         const interleavedBuffer = this.app.createInterleavedBuffer(12, data.vertices);
         const indexBuffer = this.app.createIndexBuffer(PicoGL.UNSIGNED_INT, data.indices);
-        const vertexArray = this.app
-            .createVertexArray()
-            .vertexAttributeBuffer(0, interleavedBuffer, {
-                type: PicoGL.UNSIGNED_INT,
-                size: 3,
-                stride: 12,
-                integer: true as any,
-            })
-            .indexBuffer(indexBuffer);
-        const drawCall = this.app
-            .createDrawCall(this.program, vertexArray)
-            .uniformBlock("SceneUniforms", this.sceneUniformBuffer);
-        const byteSize = data.vertices.byteLength + data.indices.byteLength;
+        const createVertexArray = (indices: VertexBuffer) =>
+            this.app
+                .createVertexArray()
+                .vertexAttributeBuffer(0, interleavedBuffer, {
+                    type: PicoGL.UNSIGNED_INT,
+                    size: 3,
+                    stride: 12,
+                    integer: true as any,
+                })
+                .indexBuffer(indices);
+        const createDrawCall = (vertexArray: VertexArray) =>
+            this.app
+                .createDrawCall(this.program, vertexArray)
+                .uniformBlock("SceneUniforms", this.sceneUniformBuffer);
+        const vertexArray = createVertexArray(indexBuffer);
+        const drawCall = createDrawCall(vertexArray);
+        let byteSize = data.vertices.byteLength + data.indices.byteLength;
+
+        let geometry: PaintGeometry | undefined;
+        let paintedVertexArray: VertexArray | undefined;
+        let paintedDrawCall: DrawCall | undefined;
+        if (data.facePriorities) {
+            const { buffer, byteOffset, byteLength } = data.vertices;
+            geometry = {
+                vertices: new Uint32Array(buffer, byteOffset, byteLength / 4),
+                indices: data.indices,
+                priorities: data.facePriorities,
+            };
+            paintedVertexArray = createVertexArray(this.getPaintedIndexBuffer());
+            paintedDrawCall = createDrawCall(paintedVertexArray);
+            // Held twice: on the GPU and here.
+            byteSize = byteSize * 2 + data.facePriorities.byteLength;
+        }
         this.pageBytes += byteSize;
         return new EntityAnimPage(
             data.key,
@@ -657,7 +715,96 @@ export class LiveEntityRenderer {
             data.framesAlpha,
             data.frameHeights,
             byteSize,
+            geometry,
+            paintedVertexArray,
+            paintedDrawCall,
         );
+    }
+
+    private getPaintedIndexBuffer(): VertexBuffer {
+        if (!this.paintedIndexBuffer) {
+            this.paintedIndices = new Int32Array(MAX_PAINTED_FACES * 3);
+            this.paintedIndexBuffer = this.app.createIndexBuffer(
+                PicoGL.UNSIGNED_INT,
+                3,
+                this.paintedIndices,
+                PicoGL.DYNAMIC_DRAW,
+            );
+        }
+        return this.paintedIndexBuffer;
+    }
+
+    // Moves the nearest bodies from items to painted, with their faces sorted for this view.
+    private paintItems(camera: Camera): void {
+        const { items, painted } = this;
+        painted.length = 0;
+        this.paintedRanges.length = 0;
+        this.paintedIndexCount = 0;
+
+        // The camera looks along -z in view space, whose z axis is the view matrix's third row.
+        const m = camera.viewMatrix;
+        const dirX = -m[2];
+        const dirY = -m[6];
+        const dirZ = -m[10];
+        const view = this.paintView;
+        view.dirY = dirY;
+        view.ortho = camera.projectionType === ProjectionType.ORTHO;
+
+        let kept = 0;
+        for (const item of items) {
+            const { geometry, frames, framesAlpha } = item.page;
+            const opaque = frames[item.frame];
+            const alpha = framesAlpha?.[item.frame];
+            const elements = opaque[1] + (alpha ? alpha[1] : 0);
+            if (
+                !geometry ||
+                item.paintDistance === undefined ||
+                item.paintDistance > PAINT_DISTANCE ||
+                elements === 0 ||
+                this.paintedIndexCount + elements > this.paintedIndices.length ||
+                !camera.frustum.intersectsSphere(
+                    item.x / 128,
+                    item.y / 128,
+                    item.z / 128,
+                    PAINT_CULL_RADIUS,
+                )
+            ) {
+                items[kept++] = item;
+                continue;
+            }
+
+            // Into the model's space: undo the shader's yaw.
+            const yaw = item.yaw * RS_TO_RADIANS;
+            const sin = Math.sin(yaw);
+            const cos = Math.cos(yaw);
+            const eyeX = this.cameraX * 128 - item.x;
+            const eyeZ = this.cameraZ * 128 - item.z;
+            view.dirX = dirX * cos - dirZ * sin;
+            view.dirZ = dirX * sin + dirZ * cos;
+            view.eyeX = eyeX * cos - eyeZ * sin;
+            view.eyeY = this.cameraY * 128 - item.y;
+            view.eyeZ = eyeX * sin + eyeZ * cos;
+
+            // The frame's opaque and transparent faces are baked one after the other.
+            const start = this.paintedIndexCount;
+            this.paintedIndexCount = this.facePainter.paint(
+                geometry,
+                opaque[0] / 4,
+                elements,
+                view,
+                this.paintedIndices,
+                start,
+            );
+            painted.push(item);
+            this.paintedRanges.push(newDrawRange(start * 4, this.paintedIndexCount - start));
+        }
+        items.length = kept;
+
+        if (this.paintedIndexCount > 0) {
+            this.getPaintedIndexBuffer().data(
+                this.paintedIndices.subarray(0, this.paintedIndexCount),
+            );
+        }
     }
 
     private buildRuns(): void {
@@ -674,7 +821,8 @@ export class LiveEntityRenderer {
         this.pageRuns.length = 0;
         this.items.length = 0;
         for (const [page, list] of byPage) {
-            this.pageRuns.push({ page, start: this.items.length, count: list.length });
+            const start = this.painted.length + this.items.length;
+            this.pageRuns.push({ page, start, count: list.length });
             for (const item of list) {
                 this.items.push(item);
             }
@@ -682,7 +830,8 @@ export class LiveEntityRenderer {
     }
 
     private uploadData(): void {
-        const count = this.items.length;
+        const paintedCount = this.painted.length;
+        const count = paintedCount + this.items.length;
         const texels = Math.max(count * 2, 1);
         const rows = Math.ceil(texels / 16);
         if (this.data.length < rows * 16 * 4) {
@@ -690,7 +839,7 @@ export class LiveEntityRenderer {
         }
         const data = this.data;
         for (let i = 0; i < count; i++) {
-            const item = this.items[i];
+            const item = i < paintedCount ? this.painted[i] : this.items[i - paintedCount];
             const offset = i * 8;
             data[offset] = item.x;
             data[offset + 1] = item.y;
@@ -726,7 +875,7 @@ export class LiveEntityRenderer {
             }
             const ranges: number[][] = [];
             for (let i = 0; i < run.count; i++) {
-                ranges.push(frames[this.items[run.start + i].frame]);
+                ranges.push(frames[this.items[run.start - this.painted.length + i].frame]);
             }
             const drawCall = run.page.drawCall
                 .uniform("u_entityDataOffset", run.start)
@@ -736,6 +885,41 @@ export class LiveEntityRenderer {
                 .drawRanges(...ranges);
             draw(drawCall, ranges);
         }
+    }
+
+    // Draws the painted bodies, farthest first. Each paints its faces over one another in client
+    // order, tested only against the depth of what is already drawn, then adds its own depth.
+    // Needs blending on: transparent faces are painted in turn with the rest.
+    renderPainted(textureArray: Texture, textureMaterials: Texture, draw: DrawFunction): void {
+        const { painted, paintedRanges, dataTexture } = this;
+        if (!dataTexture) {
+            return;
+        }
+        let end = painted.length;
+        while (end > 0) {
+            // Bodies on the very same spot count as one, or they would show through each other.
+            let start = end - 1;
+            while (start > 0 && isSameSpot(painted[start - 1], painted[start])) {
+                start--;
+            }
+            for (const depthOnly of [false, true]) {
+                this.app.depthMask(depthOnly);
+                this.app.colorMask(!depthOnly, !depthOnly, !depthOnly, !depthOnly);
+                for (let i = end - 1; i >= start; i--) {
+                    const ranges = [paintedRanges[i]];
+                    const drawCall = painted[i].page
+                        .paintedDrawCall!.uniform("u_entityDataOffset", i)
+                        .texture("u_entityData", dataTexture)
+                        .texture("u_textures", textureArray)
+                        .texture("u_textureMaterials", textureMaterials)
+                        .drawRanges(...ranges);
+                    draw(drawCall, ranges);
+                }
+            }
+            end = start;
+        }
+        this.app.depthMask(true);
+        this.app.colorMask(true, true, true, true);
     }
 
     private evictPages(): void {
@@ -778,9 +962,16 @@ export class LiveEntityRenderer {
         }
         this.pages.clear();
         this.pageBytes = 0;
+        this.painted.length = 0;
+        this.paintedIndexBuffer?.delete();
+        this.paintedIndexBuffer = undefined;
         this.dataTexture?.delete();
         this.dataTexture = undefined;
     }
+}
+
+function isSameSpot(a: RenderItem, b: RenderItem): boolean {
+    return a.x === b.x && a.z === b.z && a.y === b.y;
 }
 
 export function getGroundHeight(

@@ -73,6 +73,15 @@ export class Frustum {
         setComponents(this.planes[5], me3 + me2, me7 + me6, me11 + me10, me15 + me14);
     }
 
+    intersectsSphere(x: number, y: number, z: number, radius: number): boolean {
+        for (const plane of this.planes) {
+            if (plane[0] * x + plane[1] * y + plane[2] * z + plane[3] < -radius) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     intersectsBox(box: number[][]) {
         for (let i = 0; i < 6; i++) {
             const plane = this.planes[i];

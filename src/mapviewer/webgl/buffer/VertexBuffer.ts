@@ -39,7 +39,8 @@ export class VertexBuffer extends DataBuffer {
         const yPos = clamp(-y + 0x4000, 0, 0x8000);
         const zPos = clamp(z + 0x4000, 0, 0x8000);
 
-        priority &= 0x7;
+        // Three bits: the top ranks share a value rather than wrapping round to the bottom.
+        priority = Math.min(priority, 0x7);
 
         const uPacked = clamp(FloatUtil.packFloat11(u), 0, 0x7ff);
         const vPacked = clamp(FloatUtil.packFloat11(v), 0, 0x7ff);

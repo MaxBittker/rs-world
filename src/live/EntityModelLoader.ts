@@ -42,6 +42,9 @@ export type EntityAnimData = {
     framesAlpha: DrawRange[] | undefined;
     // Height of each frame above its origin (positive is up), for overhead text and hitsplats.
     frameHeights: Int16Array;
+    // Client render priority of each face in `indices`, for bodies drawn in the client's face
+    // order (see FacePainter). Players and npcs only.
+    facePriorities: Uint8Array | undefined;
 };
 
 export class EntityModelLoader {
@@ -61,6 +64,9 @@ export class EntityModelLoader {
 
     bake(request: EntityAnimRequest, textureIdIndexMap: Map<number, number>): EntityAnimData {
         const sceneBuf = new SceneBuffer(this.textureLoader, textureIdIndexMap, 4096);
+        if (request.spec.kind === "player" || request.spec.kind === "npc") {
+            sceneBuf.facePriorities = [];
+        }
 
         const seqType = request.seqId !== -1 ? this.seqTypeLoader.load(request.seqId) : undefined;
         const frameCount = seqType?.frameIds?.length ?? 0;
@@ -96,11 +102,13 @@ export class EntityModelLoader {
 
         return {
             key: request.key,
-            vertices: sceneBuf.vertexBuf.byteArray(),
+            // Copied to size: the page may keep it.
+            vertices: sceneBuf.vertexBuf.byteArray().slice(),
             indices: new Int32Array(sceneBuf.indices),
             frames,
             framesAlpha: alphaFrameCount > 0 ? framesAlpha : undefined,
             frameHeights,
+            facePriorities: sceneBuf.facePriorities && new Uint8Array(sceneBuf.facePriorities),
         };
     }
 

@@ -204,6 +204,13 @@ The opaque and alpha passes run after the map's, sharing its fog, textures and d
 write the interact buffer, so the existing hover menu picks them up ("Follow <name>" for players, the
 npc's options and Examine for npcs).
 
+Players and npcs within 48 tiles are drawn in the client's own face order. The client has no z-buffer:
+it paints a model's faces by render priority, then far to near, which is how an amulet that sits
+inside a platebody still shows. `FacePainter` ports that order (`Model.render2`). Each frame it sorts
+the on-screen bodies on the CPU, and each body then draws twice: colour in paint order, tested
+against the scene's depth but not writing it, then depth alone. Bodies on the same spot share one
+colour pass. Sorting costs 1-2 ms for about 150 bodies (M5). Farther bodies use the depth buffer alone.
+
 **`LiveOverlay`** draws a 2D canvas over the GL one, using the camera matrices of the frame just
 rendered. Hitsplats and health bars copy the 289 client's `drawEntityOverlays`:
 

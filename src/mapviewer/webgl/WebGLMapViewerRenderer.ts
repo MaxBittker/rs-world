@@ -959,6 +959,7 @@ export class WebGLMapViewerRenderer extends MapViewerRenderer<WebGLMapSquare> {
         const opaqueNpcPassTime = performance.now() - opaqueNpcPassStart;
 
         this.app.enable(PicoGL.BLEND);
+        this.liveRenderer?.renderPainted(this.textureArray, this.textureMaterials, this.drawBound);
         const transparentPassStart = performance.now();
         this.renderTransparentPass();
         const transparentPassTime = performance.now() - transparentPassStart;
