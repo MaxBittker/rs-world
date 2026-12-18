@@ -78,6 +78,9 @@ Every push to `main` deploys to GitHub Pages at https://maxbittker.github.io/rs-
 defaults the feed to `wss://rs-sdk.maxbittker.com/worldfeed`. Set the `RS_SDK_SERVER` and
 `WORLD_FEED_URL` repository variables to point it elsewhere.
 
+A game update does not redeploy the site. Once the updated server is live, run the workflow
+(`gh workflow run pages.yml`) so the site gets the new map and models.
+
 Elsewhere, `yarn build` gives a static site. Copy `caches/` to `build/caches/` and host the result with:
 
 - `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.

@@ -123,7 +123,7 @@ export class LiveOverlay {
         // 1. What each nearby entity wants drawn, and where.
         const overlays: OverlayEntity[] = [];
         for (const e of entities) {
-            if (e.level > maxLevel) {
+            if (e.level > maxLevel || (e instanceof LiveNpc && !e.visibleType)) {
                 continue;
             }
             const dx = e.x / 128 - camera.getPosX();
@@ -470,7 +470,7 @@ function getHeadIcons(e: LiveEntity): number[] {
             }
         }
     } else if (e instanceof LiveNpc) {
-        const icon = e.npcType?.headIconPrayer ?? -1;
+        const icon = e.visibleType?.headIconPrayer ?? -1;
         if (icon >= 0) {
             icons.push(icon);
         }

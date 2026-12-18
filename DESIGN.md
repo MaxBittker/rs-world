@@ -14,7 +14,7 @@ way the game client does.
    cycleWorldFeed() ──── /worldfeed (JSON over ws) ──►  LiveWorld        port of the webclient's
    processCleanup()     masks reset                       │                entity simulation
                                                           ▼  per 20ms cycle: route, facing, anims
- data/pack/main_file_cache.*  ── yarn sync-cache ──►    caches/rs-sdk-289  (same rev-289 cache)
+ data/pack/main_file_cache.*  ── yarn sync-cache ──►    caches/rs-sdk-289-<hash>  (same rev-289 cache)
                                                           │
                                    render worker pool ◄───┤  bake (model, seq) → frame geometry
                                                           ▼

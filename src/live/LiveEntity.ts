@@ -222,9 +222,13 @@ export class LivePlayer extends LiveEntity {
 
 export class LiveNpc extends LiveEntity {
     npcType!: NpcType;
+    // What is drawn: another npc for a type that depends on a player's variables (a quest stage),
+    // or undefined when it is hidden. Movement and anims stay those of npcType, as in the client.
+    visibleType: NpcType | undefined;
 
-    setType(npcType: NpcType): void {
+    setType(npcType: NpcType, visibleType: NpcType | undefined): void {
         this.npcType = npcType;
+        this.visibleType = visibleType;
         this.size = npcType.size;
         this.turnspeed = npcType.rotationSpeed;
         this.readyanim = npcType.idleSeqId;
@@ -238,10 +242,10 @@ export class LiveNpc extends LiveEntity {
     }
 
     getName(): string {
-        return this.npcType?.name ?? "null";
+        return this.visibleType?.name ?? "null";
     }
 
     getCombatLevel(): number {
-        return this.npcType?.combatLevel ?? -1;
+        return this.visibleType?.combatLevel ?? -1;
     }
 }

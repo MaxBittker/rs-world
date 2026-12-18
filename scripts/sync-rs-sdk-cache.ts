@@ -4,10 +4,11 @@
 //   bun scripts/sync-rs-sdk-cache.ts                       # from ../rs-sdk/server/engine/data/pack
 //   bun scripts/sync-rs-sdk-cache.ts --pack <dir>          # from another packed engine checkout
 //   bun scripts/sync-rs-sdk-cache.ts --server <url>        # from a running server (/crc, jags, /ondemand.zip)
-//   ... --name rs-sdk-289                                  # cache name (default rs-sdk-<revision>)
+//   ... --name rs-sdk-289                                  # cache name (default rs-sdk-<revision>-<hash>)
 //
 // The engine's own .dat only ever grows (repacks append sectors), so this always writes a fresh,
 // compact store containing just the live files.
+import { createHash } from "crypto";
 import fs from "fs";
 import JSZip from "jszip";
 import path from "path";
@@ -135,6 +136,21 @@ function writeStore(dir: string, store: Store): number {
     return dat.length;
 }
 
+function hashStore(store: Store): string {
+    const hash = createHash("sha256");
+    for (let index = 0; index < INDEX_COUNT; index++) {
+        const files = store[index] ?? [];
+        for (let file = 0; file < files.length; file++) {
+            const data = files[file];
+            if (data && data.length > 0) {
+                hash.update(`${index}.${file}.${data.length}:`);
+                hash.update(data);
+            }
+        }
+    }
+    return hash.digest("hex").slice(0, 10);
+}
+
 async function fetchBytes(url: string): Promise<Uint8Array> {
     const resp = await fetch(url);
     if (!resp.ok) {
@@ -218,7 +234,9 @@ async function main() {
         throw new Error("Cache is missing the config/versionlist archives or maps");
     }
 
-    const name = args.name ?? `rs-sdk-${revision}`;
+    // Browsers keep the cache for good under its name and url, and a game update need not change the
+    // revision, so the name carries a hash of the content: new content is always downloaded.
+    const name = args.name ?? `rs-sdk-${revision}-${hashStore(store)}`;
     const cachesDir = path.join(root, "caches");
     const cacheDir = path.join(cachesDir, name);
     fs.mkdirSync(cacheDir, { recursive: true });

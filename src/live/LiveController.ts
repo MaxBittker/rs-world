@@ -3,6 +3,7 @@ import { TypeLoader } from "../rs/config/TypeLoader";
 import { NpcTypeLoader } from "../rs/config/npctype/NpcTypeLoader";
 import { SeqTypeLoader } from "../rs/config/seqtype/SeqTypeLoader";
 import { SpotAnimType } from "../rs/config/spotanimtype/SpotAnimType";
+import { VarManager } from "../rs/config/vartype/VarManager";
 import { SeqFrameLoader } from "../rs/model/seq/SeqFrameLoader";
 import { IndexedSprite } from "../rs/sprite/IndexedSprite";
 import { LiveEntity, LivePlayer } from "./LiveEntity";
@@ -90,6 +91,7 @@ export class LiveController {
         seqTypeLoader: SeqTypeLoader,
         seqFrameLoader: SeqFrameLoader,
         spotAnimTypeLoader: TypeLoader<SpotAnimType> | undefined,
+        varManager: VarManager,
         readonly worldState?: WorldState,
     ) {
         this.world = new LiveWorld(
@@ -97,6 +99,7 @@ export class LiveController {
             seqTypeLoader,
             seqFrameLoader,
             spotAnimTypeLoader,
+            varManager,
         );
         this.feedId = worldState?.newFeedId() ?? 0;
         this.feed = new WorldFeedClient(url, {

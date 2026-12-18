@@ -6,7 +6,8 @@ import { isSharedMemorySupported } from "../util/DeviceUtil";
 const CACHE_PATH = process.env.PUBLIC_URL + "/caches/";
 
 export async function fetchCacheInfos(): Promise<CacheInfo[]> {
-    const resp = await fetch(CACHE_PATH + "caches.json");
+    // Revalidate, so a new version is picked up on the next load instead of when the copy expires.
+    const resp = await fetch(CACHE_PATH + "caches.json", { cache: "no-cache" });
     return resp.json();
 }
 
@@ -41,6 +42,9 @@ export async function loadCacheFiles(
 ): Promise<LoadedCache> {
     const cachePath = CACHE_PATH + info.name + "/";
 
+    // Failing to clean up (e.g. storage is blocked) must not stop the world from loading.
+    deleteOldCaches(info.name).catch(console.error);
+
     const xteasPromise = fetchXteas(cachePath + "keys.json", signal);
 
     const cacheType = detectCacheType(info);
@@ -61,6 +65,17 @@ export async function loadCacheFiles(
         files,
         xteas,
     };
+}
+
+// Earlier versions of the game cache this browser still holds. Each version has its own name (see
+// scripts/sync-rs-sdk-cache.ts), so they are never read again.
+export async function deleteOldCaches(currentName: string): Promise<void> {
+    const names = await caches.keys();
+    await Promise.all(
+        names
+            .filter((name) => name.startsWith("rs-sdk-") && name !== currentName)
+            .map((name) => caches.delete(name)),
+    );
 }
 
 export type XteaMap = Map<number, number[]>;

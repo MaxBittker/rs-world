@@ -3,6 +3,7 @@ import { NpcTypeLoader } from "../rs/config/npctype/NpcTypeLoader";
 import { SeqType } from "../rs/config/seqtype/SeqType";
 import { SeqTypeLoader } from "../rs/config/seqtype/SeqTypeLoader";
 import { SpotAnimType } from "../rs/config/spotanimtype/SpotAnimType";
+import { VarManager } from "../rs/config/vartype/VarManager";
 import { SeqFrameLoader } from "../rs/model/seq/SeqFrameLoader";
 import { FarPlayers } from "./FarPlayers";
 import {
@@ -45,6 +46,7 @@ export class LiveWorld {
         readonly seqTypeLoader: SeqTypeLoader,
         readonly seqFrameLoader: SeqFrameLoader,
         readonly spotAnimTypeLoader: TypeLoader<SpotAnimType> | undefined,
+        readonly varManager: VarManager,
     ) {}
 
     clear(): void {
@@ -162,7 +164,13 @@ export class LiveWorld {
             return;
         }
         if (record.t !== undefined) {
-            npc.setType(this.npcTypeLoader.load(record.t));
+            const npcType = this.npcTypeLoader.load(record.t);
+            npc.setType(
+                npcType,
+                npcType.transforms
+                    ? npcType.transform(this.varManager, this.npcTypeLoader)
+                    : npcType,
+            );
         }
         if (!npc.npcType) {
             this.npcs.delete(record.i);

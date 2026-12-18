@@ -255,6 +255,7 @@ export class MapViewer {
                 this.seqTypeLoader,
                 this.seqFrameLoader,
                 this.loaderFactory.getSpotAnimTypeLoader?.(),
+                this.varManager,
                 this.worldState,
             );
             if (this.followParam) {
